@@ -2,21 +2,28 @@ import 'package:intl/intl.dart';
 
 String newId() => '${DateTime.now().microsecondsSinceEpoch}-${_counter++}';
 int _counter = 0;
-String today() => DateFormat('yyyy-MM-dd').format(DateTime.now());
+String today() => dateOnly(DateTime.now());
+String dateOnly(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
+DateTime dayNow() => DateTime.parse(today());
 String displayDate(Object? value) {
   final d = DateTime.tryParse('$value');
   return d == null ? '—' : DateFormat('dd/MM/yyyy').format(d);
 }
 
-String money(num paise) =>
-    NumberFormat.currency(locale: 'en_IN', symbol: '₹').format(paise / 100);
 int number(Object? value) => int.tryParse('$value') ?? 0;
 double decimal(Object? value) {
   final n = double.tryParse('$value');
   return n != null && n.isFinite ? n : 0;
 }
 
-int paise(String value) => (decimal(value.replaceAll(',', '')) * 100).round();
+DateTime addMonths(DateTime date, int months) {
+  final start = DateTime(date.year, date.month + months);
+  final last = DateTime(start.year, start.month + 1, 0).day;
+  return DateTime(start.year, start.month, date.day > last ? last : date.day);
+}
+
+String partKey(String name) =>
+    name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
 class Entry {
   Entry(this.kind, this.data);
@@ -36,14 +43,10 @@ class Entry {
         : 'date',
   );
   String get title => text(
-    kind == 'vehicles'
-        ? 'name'
-        : kind == 'services'
+    kind == 'services'
         ? 'serviceType'
         : kind == 'insurance'
         ? 'provider'
-        : kind == 'expenses'
-        ? 'category'
         : 'name',
   );
   Map<String, dynamic> toJson() => {'kind': kind, 'data': data};
@@ -62,32 +65,41 @@ class FieldSpec {
   final List<String> options;
 }
 
-const categories = [
-  'Service',
-  'Spare parts',
-  'Repairs',
-  'Fuel',
-  'Insurance',
-  'PUC',
-  'Accessories',
-  'Parking',
-  'Toll',
-  'Vehicle washing',
-  'Road tax',
-  'Other',
+const serviceStatuses = [
+  'Planned',
+  'Given for service',
+  'Collected',
+  'Completed',
+  'Cancelled',
+];
+const taskActions = [
+  'Replaced',
+  'Cleaned',
+  'Inspected',
+  'Repaired',
+  'Adjusted',
+  'Lubricated',
+  'Not changed',
+];
+const weekdays = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
 ];
 const documentTypes = [
   'RC book',
   'Insurance policy',
   'PUC certificate',
-  'Driving licence',
   'Purchase invoice',
   'Service invoice',
-  'Spare parts bill',
-  'Warranty document',
-  'Road tax receipt',
-  'Loan document',
-  'FASTag document',
+  'Spare parts warranty',
+  'Vehicle warranty',
+  'Road tax document',
+  'Driving licence',
   'Other',
 ];
 const bikeParts = [
@@ -95,41 +107,64 @@ const bikeParts = [
   'Oil filter',
   'Air filter',
   'Spark plug',
-  'Chain and sprocket',
-  'Brake pads',
+  'Front brake pads',
+  'Rear brake pads',
+  'Brake shoes',
   'Brake fluid',
-  'Tyre',
-  'Battery',
   'Clutch cable',
-  'Drive belt',
+  'Clutch plate',
+  'Accelerator cable',
+  'Chain and sprocket',
+  'Chain lubrication',
+  'Front tyre',
+  'Rear tyre',
+  'Battery',
+  'Wheel bearings',
+  'Fork oil',
+  'Suspension',
   'Coolant',
+  'CVT belt',
+  'Headlight',
+  'Indicators',
 ];
 const carParts = [
   'Engine oil',
   'Oil filter',
   'Air filter',
-  'Cabin filter',
+  'Cabin AC filter',
   'Fuel filter',
-  'Spark plug',
   'Brake pads',
-  'Brake disc',
+  'Brake discs',
   'Brake fluid',
-  'Tyre',
-  'Battery',
-  'Wiper blade',
-  'Timing belt',
   'Coolant',
+  'Spark plugs',
+  'Battery',
+  'Tyres',
+  'Clutch assembly',
   'Transmission oil',
+  'Timing belt',
+  'Drive belt',
+  'Wiper blades',
+  'Suspension',
+  'Wheel alignment',
+  'Wheel balancing',
+  'AC service',
 ];
 const labels = {
   'vehicles': 'Vehicle',
   'services': 'Service',
-  'parts': 'Spare part',
+  'parts': 'Part maintenance',
+  'schedules': 'Part schedule',
+  'fuel': 'Fuel / charging record',
+  'odometer': 'Odometer reading',
+  'issues': 'Vehicle issue',
   'insurance': 'Insurance policy',
   'documents': 'Document',
-  'expenses': 'Expense',
   'reminders': 'Reminder',
   'centres': 'Service centre',
+  'activity': 'Activity',
+  'notificationHistory': 'Notification history',
+  'history': 'Export / backup history',
 };
 const Map<String, List<FieldSpec>> schemas = {
   'vehicles': [
@@ -146,9 +181,7 @@ const Map<String, List<FieldSpec>> schemas = {
     FieldSpec('model', 'Model'),
     FieldSpec('variant', 'Variant'),
     FieldSpec('year', 'Manufacturing year', type: 'number'),
-    FieldSpec('registrationDate', 'Registration date', type: 'date'),
     FieldSpec('purchaseDate', 'Purchase date', type: 'date'),
-    FieldSpec('purchasePrice', 'Purchase price', type: 'money'),
     FieldSpec(
       'fuel',
       'Fuel type',
@@ -163,15 +196,41 @@ const Map<String, List<FieldSpec>> schemas = {
         'Other',
       ],
     ),
+    FieldSpec('initialKm', 'Initial odometer reading (km)', type: 'number'),
+    FieldSpec('initialDate', 'Initial reading date', type: 'date'),
+    FieldSpec(
+      'serviceIntervalKm',
+      'Regular service interval (km)',
+      type: 'number',
+    ),
+    FieldSpec(
+      'serviceIntervalMonths',
+      'Regular service interval (months)',
+      type: 'number',
+    ),
+    FieldSpec('weeklyEnabled', 'Weekly odometer reminders', type: 'bool'),
+    FieldSpec(
+      'weeklyDay',
+      'Weekly reminder day',
+      type: 'choice',
+      options: weekdays,
+    ),
+    FieldSpec('weeklyTime', 'Weekly reminder time', type: 'time'),
     FieldSpec('engine', 'Engine number'),
     FieldSpec('chassis', 'Chassis number'),
-    FieldSpec('owner', 'Owner name'),
-    FieldSpec('warrantyExpiry', 'Warranty expiry date', type: 'date'),
-    FieldSpec('registrationExpiry', 'Registration validity', type: 'date'),
-    FieldSpec('notes', 'Additional notes', type: 'multiline'),
+    FieldSpec('warrantyExpiry', 'Warranty expiry', type: 'date'),
+    FieldSpec('registrationExpiry', 'RC validity', type: 'date'),
+    FieldSpec('notes', 'Notes', type: 'multiline'),
   ],
   'services': [
     FieldSpec('date', 'Service date', type: 'date', required: true),
+    FieldSpec(
+      'status',
+      'Service status',
+      type: 'choice',
+      required: true,
+      options: serviceStatuses,
+    ),
     FieldSpec('givenDate', 'Vehicle given date', type: 'date'),
     FieldSpec('collectedDate', 'Vehicle collected date', type: 'date'),
     FieldSpec('km', 'Odometer at service (km)', type: 'number'),
@@ -184,53 +243,119 @@ const Map<String, List<FieldSpec>> schemas = {
       required: true,
       options: [
         'General service',
-        'Scheduled service',
+        'Periodic service',
+        'Free service',
         'Repair',
+        'Breakdown',
         'Inspection',
         'Other',
       ],
     ),
+    FieldSpec('reason', 'Reason for service', type: 'multiline'),
     FieldSpec('problems', 'Problems reported', type: 'multiline'),
     FieldSpec('work', 'Work performed', type: 'multiline'),
-    FieldSpec('labour', 'Labour charges', type: 'money'),
-    FieldSpec('partsCharge', 'Other spare parts charges', type: 'money'),
-    FieldSpec('additional', 'Additional charges', type: 'money'),
-    FieldSpec('discount', 'Discount', type: 'money'),
-    FieldSpec('tax', 'Tax', type: 'money'),
-    FieldSpec('invoice', 'Invoice number'),
-    FieldSpec('attachment', 'Invoice attachment', type: 'file'),
-    FieldSpec('nextDate', 'Next service date', type: 'date'),
-    FieldSpec('nextKm', 'Next service kilometres (reference)', type: 'number'),
+    FieldSpec('inspected', 'Parts inspected', type: 'multiline'),
     FieldSpec('recommendations', 'Mechanic recommendations', type: 'multiline'),
-    FieldSpec('notes', 'Personal notes', type: 'multiline'),
+    FieldSpec('nextDate', 'Next recommended service date', type: 'date'),
+    FieldSpec('nextKm', 'Next recommended service kilometres', type: 'number'),
+    FieldSpec('attachment', 'Service invoice', type: 'file'),
+    FieldSpec('notes', 'Additional notes', type: 'multiline'),
   ],
   'parts': [
-    FieldSpec('name', 'Part name', required: true),
+    FieldSpec('name', 'Part or maintenance task', required: true),
+    FieldSpec(
+      'action',
+      'Action performed',
+      type: 'choice',
+      required: true,
+      options: taskActions,
+    ),
     FieldSpec('brand', 'Brand'),
     FieldSpec('partNumber', 'Part number'),
-    FieldSpec('date', 'Replacement date', type: 'date', required: true),
-    FieldSpec('km', 'Kilometres at replacement', type: 'number'),
-    FieldSpec('quantity', 'Quantity', type: 'decimal', required: true),
-    FieldSpec('unitPrice', 'Unit price', type: 'money', required: true),
+    FieldSpec('date', 'Maintenance date', type: 'date', required: true),
+    FieldSpec('km', 'Recorded kilometres', type: 'number'),
+    FieldSpec('intervalKm', 'Recommended interval (km)', type: 'number'),
     FieldSpec(
-      'origin',
-      'Part origin',
-      type: 'choice',
-      options: ['Original', 'Aftermarket'],
-    ),
-    FieldSpec('reason', 'Replacement reason', type: 'multiline'),
-    FieldSpec('warrantyExpiry', 'Warranty expiry date', type: 'date'),
-    FieldSpec('nextDate', 'Next replacement date', type: 'date'),
-    FieldSpec(
-      'nextKm',
-      'Next replacement kilometres (reference)',
+      'intervalMonths',
+      'Recommended interval (months)',
       type: 'number',
     ),
-    FieldSpec('attachment', 'Bill attachment', type: 'file'),
+    FieldSpec('nextKm', 'Explicit next maintenance kilometres', type: 'number'),
+    FieldSpec('nextDate', 'Explicit next maintenance date', type: 'date'),
+    FieldSpec('warrantyExpiry', 'Warranty expiry', type: 'date'),
+    FieldSpec('attachment', 'Warranty / bill attachment', type: 'file'),
     FieldSpec('notes', 'Notes', type: 'multiline'),
   ],
+  'schedules': [
+    FieldSpec('name', 'Part or task name', required: true),
+    FieldSpec(
+      'action',
+      'Scheduled action',
+      type: 'choice',
+      required: true,
+      options: [
+        'Replaced',
+        'Cleaned',
+        'Inspected',
+        'Repaired',
+        'Adjusted',
+        'Lubricated',
+      ],
+    ),
+    FieldSpec(
+      'date',
+      'Baseline maintenance date',
+      type: 'date',
+      required: true,
+    ),
+    FieldSpec('km', 'Baseline kilometres', type: 'number'),
+    FieldSpec('intervalKm', 'Interval (km)', type: 'number'),
+    FieldSpec('intervalMonths', 'Interval (months)', type: 'number'),
+    FieldSpec('nextKm', 'Explicit next maintenance kilometres', type: 'number'),
+    FieldSpec('nextDate', 'Explicit next maintenance date', type: 'date'),
+    FieldSpec('notes', 'Notes', type: 'multiline'),
+  ],
+  'fuel': [
+    FieldSpec('date', 'Refill / charging date', type: 'date', required: true),
+    FieldSpec('quantity', 'Fuel quantity (litres)', type: 'decimal'),
+    FieldSpec('energy', 'Charging energy (kWh)', type: 'decimal'),
+    FieldSpec('km', 'Odometer reading (km)', type: 'number'),
+    FieldSpec(
+      'tank',
+      'Tank / charge level',
+      type: 'choice',
+      options: ['Full', 'Partial'],
+    ),
+    FieldSpec('station', 'Station / charging location'),
+    FieldSpec('notes', 'Notes', type: 'multiline'),
+  ],
+  'odometer': [
+    FieldSpec('date', 'Reading date', type: 'date', required: true),
+    FieldSpec(
+      'km',
+      'Latest odometer reading (km)',
+      type: 'number',
+      required: true,
+    ),
+    FieldSpec('correctionReason', 'Correction reason', type: 'multiline'),
+    FieldSpec('notes', 'Notes', type: 'multiline'),
+  ],
+  'issues': [
+    FieldSpec('name', 'Issue title', required: true),
+    FieldSpec('date', 'Date noticed', type: 'date', required: true),
+    FieldSpec('km', 'Odometer reading (km)', type: 'number'),
+    FieldSpec('description', 'Description', type: 'multiline'),
+    FieldSpec(
+      'status',
+      'Status',
+      type: 'choice',
+      required: true,
+      options: ['Open', 'Monitoring', 'Resolved'],
+    ),
+    FieldSpec('resolution', 'Resolution notes', type: 'multiline'),
+  ],
   'insurance': [
-    FieldSpec('provider', 'Insurance provider', required: true),
+    FieldSpec('provider', 'Insurance company', required: true),
     FieldSpec('policyNumber', 'Policy number'),
     FieldSpec(
       'policyType',
@@ -240,14 +365,10 @@ const Map<String, List<FieldSpec>> schemas = {
     ),
     FieldSpec('startDate', 'Policy start date', type: 'date', required: true),
     FieldSpec('expiryDate', 'Policy expiry date', type: 'date', required: true),
-    FieldSpec('thirdPartyExpiry', 'Third-party expiry', type: 'date'),
-    FieldSpec('ownDamageExpiry', 'Own-damage expiry', type: 'date'),
-    FieldSpec('premium', 'Premium amount', type: 'money'),
-    FieldSpec('idv', 'IDV value', type: 'money'),
-    FieldSpec('ncb', 'No Claim Bonus (%)', type: 'decimal'),
-    FieldSpec('agent', 'Agent contact details', type: 'multiline'),
+    FieldSpec('thirdPartyExpiry', 'Third-party coverage expiry', type: 'date'),
+    FieldSpec('ownDamageExpiry', 'Own-damage coverage expiry', type: 'date'),
+    FieldSpec('agent', 'Agent contact number'),
     FieldSpec('attachment', 'Policy document', type: 'file'),
-    FieldSpec('claims', 'Claim history', type: 'multiline'),
     FieldSpec('notes', 'Notes', type: 'multiline'),
   ],
   'documents': [
@@ -270,20 +391,6 @@ const Map<String, List<FieldSpec>> schemas = {
     ),
     FieldSpec('notes', 'Notes', type: 'multiline'),
   ],
-  'expenses': [
-    FieldSpec(
-      'category',
-      'Category',
-      type: 'choice',
-      required: true,
-      options: categories,
-    ),
-    FieldSpec('date', 'Expense date', type: 'date', required: true),
-    FieldSpec('total', 'Amount', type: 'money', required: true),
-    FieldSpec('name', 'Description'),
-    FieldSpec('attachment', 'Receipt', type: 'file'),
-    FieldSpec('notes', 'Notes', type: 'multiline'),
-  ],
   'reminders': [
     FieldSpec('name', 'Reminder title', required: true),
     FieldSpec(
@@ -292,15 +399,13 @@ const Map<String, List<FieldSpec>> schemas = {
       type: 'choice',
       options: [
         'General service',
-        'Engine oil',
-        'Spare part',
+        'Part maintenance',
         'Insurance',
         'PUC',
         'RC',
         'Warranty',
         'Monthly PDF',
-        'Monthly Excel',
-        'Monthly backup',
+        'Data backup',
         'Other',
       ],
     ),
@@ -311,23 +416,68 @@ const Map<String, List<FieldSpec>> schemas = {
     FieldSpec('name', 'Service centre name', required: true),
     FieldSpec('contact', 'Contact number'),
     FieldSpec('address', 'Address', type: 'multiline'),
-    FieldSpec('notes', 'Notes', type: 'multiline'),
+    FieldSpec('mechanic', 'Mechanic name'),
+    FieldSpec('notes', 'Personal notes', type: 'multiline'),
+  ],
+  'activity': [
+    FieldSpec('name', 'Activity'),
+    FieldSpec('date', 'Activity date', type: 'date'),
+    FieldSpec('activityType', 'Activity type'),
+    FieldSpec('km', 'Recorded kilometres', type: 'number'),
+    FieldSpec('notes', 'Details', type: 'multiline'),
   ],
 };
-int serviceTotal(Map<String, dynamic> data) {
-  final parts = (data['parts'] as List? ?? []).fold<int>(
-    0,
-    (sum, p) => sum + partTotal(Map<String, dynamic>.from(p as Map)),
-  );
-  return number(data['labour']) +
-      number(data['partsCharge']) +
-      parts +
-      number(data['additional']) +
-      number(data['tax']) -
-      number(data['discount']);
-}
+const editableKinds = [
+  'vehicles',
+  'services',
+  'parts',
+  'fuel',
+  'odometer',
+  'issues',
+  'insurance',
+  'documents',
+  'schedules',
+  'reminders',
+  'centres',
+];
+const legacyKinds = {
+  'expenses',
+}; // Retained only in local storage and complete backups.
+const internalKinds = {'history', 'notificationHistory', 'activity'};
 
-int partTotal(Map<String, dynamic> data) =>
-    (number(data['unitPrice']) *
-            (data['quantity'] == null ? 1 : decimal(data['quantity'])))
-        .round();
+Entry upgradeEntry(Entry entry) {
+  final data = Map<String, dynamic>.from(entry.data);
+  if (entry.kind == 'services') {
+    data['status'] ??= 'Completed';
+    if (data['serviceType'] == 'Scheduled service') {
+      data['serviceType'] = 'Periodic service';
+    }
+    data['resetSchedule'] ??= [
+      'General service',
+      'Periodic service',
+      'Free service',
+    ].contains(data['serviceType']);
+    data['parts'] = [
+      for (final raw in data['parts'] as List? ?? [])
+        upgradeEntry(Entry('parts', Map<String, dynamic>.from(raw as Map)))
+            .data,
+    ];
+  }
+  if (entry.kind == 'parts') data['action'] ??= 'Replaced';
+  if (entry.kind == 'vehicles') {
+    data['weeklyEnabled'] ??= true;
+  }
+  if (entry.kind == 'documents' &&
+      !documentTypes.contains(data['documentType'])) {
+    data['legacyDocumentType'] = data['documentType'];
+    data['documentType'] = 'Other';
+  }
+  if (entry.kind == 'reminders' &&
+      !(schemas['reminders']!
+              .firstWhere((f) => f.key == 'reminderType')
+              .options)
+          .contains(data['reminderType'])) {
+    data['reminderType'] = 'Other';
+  }
+  return Entry(entry.kind, data);
+}

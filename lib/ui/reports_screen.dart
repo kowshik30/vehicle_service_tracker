@@ -26,6 +26,25 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   final filter = ReportFilter();
+  @override
+  void initState() {
+    super.initState();
+    final action = widget.notifications.requestedReportAction;
+    widget.notifications.requestedReportAction = null;
+    if (action != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (action == 'ZIP') {
+          backup();
+        } else if (action == 'All') {
+          backup(all: true);
+        } else {
+          export(action);
+        }
+      });
+    }
+  }
+
   bool busy = false;
   String? error;
   final generated = <File>[];
@@ -160,12 +179,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
         children: [
           Text(
-            'Reports & backups',
+            'Maintenance reports & backups',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 8),
           const Text(
-            'Readable reports for your records. Complete ZIP backups for recovery.',
+            'Your service, parts, fuel and odometer diary. Complete ZIP backups for recovery.',
           ),
           const SizedBox(height: 20),
           if (widget.notifications.monthlyDone())
@@ -178,6 +197,32 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 title: const Text('Previous month export completed'),
               ),
             ),
+          if (!widget.notifications.monthlyDone()) ...[
+            if (ReportService(store).data('activity', ReportFilter()).isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  'No activity was recorded last month. Export an empty maintenance report or skip this month.',
+                ),
+              ),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => run(() => widget.notifications.snoozeMonthly()),
+                  child: const Text('Remind me tomorrow'),
+                ),
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => run(() => widget.notifications.skipMonth()),
+                  child: const Text('Skip previous month'),
+                ),
+              ],
+            ),
+          ],
           DropdownButtonFormField<String>(
             initialValue: filter.type,
             decoration: const InputDecoration(labelText: 'Report type'),
@@ -189,6 +234,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 ? null
                 : (v) => setState(() {
                     filter.type = v!;
+                    filter.period = v == 'Monthly maintenance report'
+                        ? 'Previous month'
+                        : v == 'Yearly maintenance report'
+                        ? 'Current year'
+                        : 'All time';
                   }),
           ),
           const SizedBox(height: 16),
@@ -213,6 +263,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
+            key: ValueKey(filter.period),
             initialValue: filter.period,
             decoration: const InputDecoration(labelText: 'Reporting period'),
             items: periods

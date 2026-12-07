@@ -14,13 +14,14 @@ import '../data/schema.dart';
 import '../data/store.dart';
 
 const reportTypes = [
-  'Monthly vehicle report',
-  'Yearly vehicle report',
+  'Monthly maintenance report',
+  'Yearly maintenance report',
   'Complete service history',
-  'Spare parts replacement history',
-  'Expense report',
-  'Insurance history',
-  'Vehicle document summary',
+  'Individual parts history',
+  'Fuel refill history',
+  'Odometer reading history',
+  'Document and insurance summary',
+  'Upcoming maintenance schedule',
   'Complete vehicle history',
 ];
 const periods = [
@@ -36,7 +37,7 @@ class ReportFilter {
   ReportFilter({
     this.vehicleId,
     this.period = 'Previous month',
-    this.type = 'Monthly vehicle report',
+    this.type = 'Monthly maintenance report',
     this.start,
     this.end,
     this.sensitive = false,
@@ -99,7 +100,9 @@ class ReportFilter {
     period: data['resolvedStart'] != null
         ? 'Custom date range'
         : data['period'] as String? ?? 'All time',
-    type: data['type'] as String? ?? 'Complete vehicle history',
+    type: reportTypes.contains(data['type'])
+        ? data['type'] as String
+        : 'Complete vehicle history',
     start: DateTime.tryParse('${data['resolvedStart'] ?? data['start']}'),
     end:
         DateTime.tryParse('${data['resolvedEnd']}')
@@ -122,41 +125,56 @@ class ReportService {
     'contact',
     'agent',
   };
-  List<Entry> data(String kind, ReportFilter f) =>
-      (kind == 'parts'
-              ? store.allParts
-              : kind == 'expenses'
-              ? store.expenses
-              : kind == 'reminders'
-              ? store.dueReminders
-              : store.list(kind))
-          .where(
-            (e) =>
-                kind == 'vehicles' || kind == 'centres' || kind == 'reminders'
-                ? f.vehicleId == null ||
-                      e.vehicleId == f.vehicleId ||
-                      e.id == f.vehicleId
-                : f.includes(e),
-          )
-          .toList();
-  List<FieldSpec> fields(String kind, ReportFilter f) => schemas[kind]!
-      .where(
-        (field) =>
-            field.type != 'file' &&
-            (f.sensitive || !sensitiveKeys.contains(field.key)),
-      )
-      .toList();
-  String value(Entry e, FieldSpec field) {
-    final v = e.data[field.key];
+  List<Entry> data(String kind, ReportFilter f) {
+    final rows = kind == 'parts'
+        ? store.allParts
+        : kind == 'activity'
+        ? store.activity()
+        : kind == 'reminders'
+        ? store.reminders
+        : store.list(kind);
+    return rows
+        .where(
+          (e) => ['vehicles', 'reminders'].contains(kind)
+              ? f.vehicleId == null ||
+                    e.vehicleId == f.vehicleId ||
+                    e.id == f.vehicleId
+              : f.includes(e),
+        )
+        .toList();
+  }
+
+  List<FieldSpec> fields(String kind, ReportFilter f) => [
+    ...schemas[kind]!.where(
+      (s) =>
+          s.type != 'file' && (f.sensitive || !sensitiveKeys.contains(s.key)),
+    ),
+    if (kind == 'services')
+      const FieldSpec('resetSchedule', 'Resets regular service', type: 'bool'),
+    if (kind == 'parts') const FieldSpec('serviceId', 'Associated service ID'),
+    if (kind == 'reminders') ...[
+      const FieldSpec('nextKm', 'Due kilometres', type: 'number'),
+      const FieldSpec('remainingKm', 'Remaining kilometres', type: 'number'),
+      const FieldSpec('statusLabel', 'Maintenance status'),
+      const FieldSpec('completed', 'Completed', type: 'bool'),
+    ],
+  ];
+  String value(Entry e, FieldSpec f) {
+    final v = e.data[f.key];
     if (v == null || '$v'.isEmpty) return '—';
-    return field.type == 'money'
-        ? money(number(v))
-        : field.type == 'date'
+    return f.type == 'date'
         ? displayDate(v)
+        : f.type == 'bool'
+        ? (v == true ? 'Yes' : 'No')
         : '$v';
   }
 
   Future<File> generate(String format, ReportFilter f) async {
+    if (f.vehicleId != null && store.get(f.vehicleId!) == null) {
+      throw const FormatException(
+        'The selected vehicle has been deleted. Choose another vehicle.',
+      );
+    }
     if (f.period == 'Custom date range' &&
         (f.start == null || f.end == null || f.end!.isBefore(f.start!))) {
       throw const FormatException('Select a valid custom date range.');
@@ -166,12 +184,12 @@ class ReportService {
         ? 'All_Vehicles'
         : store.get(f.vehicleId!)?.title ?? 'Vehicle';
     final safe = vehicle.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final (a, _) = f.range;
-    final periodName = a == null
+    final start = f.range.$1;
+    final period = start == null
         ? 'All_Time'
-        : DateFormat('MMMM_yyyy').format(a);
+        : DateFormat('MMMM_yyyy').format(start);
     final name =
-        'MyGarage_${safe}_${f.type.replaceAll(' ', '_')}_${periodName}_${DateTime.now().millisecondsSinceEpoch}.${format.toLowerCase()}';
+        'MyGarage_${safe}_${f.type.replaceAll(' ', '_')}_${period}_${DateTime.now().microsecondsSinceEpoch}.${format.toLowerCase()}';
     final file = File(p.join(store.root.path, 'exports', name));
     await file.writeAsBytes(bytes, flush: true);
     await store.save(
@@ -192,15 +210,18 @@ class ReportService {
   }
 
   List<String> pdfKinds(String type) => switch (type) {
-    'Complete service history' => ['services', 'parts'],
-    'Spare parts replacement history' => ['parts'],
-    'Expense report' => ['expenses'],
-    'Insurance history' => ['insurance'],
-    'Vehicle document summary' => ['documents'],
+    'Complete service history' => ['services', 'parts', 'issues'],
+    'Individual parts history' => ['parts'],
+    'Fuel refill history' => ['fuel'],
+    'Odometer reading history' => ['odometer'],
+    'Document and insurance summary' => ['insurance', 'documents'],
+    'Upcoming maintenance schedule' => ['reminders'],
     _ => [
       'services',
       'parts',
-      'expenses',
+      'fuel',
+      'odometer',
+      'issues',
       'insurance',
       'documents',
       'reminders',
@@ -216,8 +237,6 @@ class ReportService {
     final doc = pw.Document(
       theme: pw.ThemeData.withFont(base: regular, bold: bold),
     );
-    final expenses = data('expenses', f);
-    final total = expenses.fold<int>(0, (v, e) => v + e.amount('total'));
     final content = <pw.Widget>[
       pw.Text(
         'MyGarage',
@@ -228,32 +247,24 @@ class ReportService {
         ),
       ),
       pw.Text(
-        f.type,
+        reportTypes.contains(f.type)
+            ? f.type
+            : 'Complete vehicle maintenance history',
         style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
       ),
       pw.Text(
         'Generated ${DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now())}',
       ),
       pw.Text('Reporting period: ${f.description}'),
-      pw.SizedBox(height: 16),
+      pw.SizedBox(height: 14),
       pw.Text(
-        'Overall expenditure: ${money(total)}',
-        style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
+        'Kilometre estimates use the latest manually recorded reading. Intervals are maintenance recommendations, not a guarantee of mechanical condition or safety.',
+        style: const pw.TextStyle(fontSize: 9),
       ),
-      pw.Text(
-        'Service expenses: ${money(expenses.where((e) => e.text('source') == 'services').fold<int>(0, (s, e) => s + e.amount('total')))}',
-      ),
-      pw.Text(
-        'Part histories show item prices; service-linked parts are already included in service totals.',
-      ),
-      pw.SizedBox(height: 12),
     ];
     for (final v in data('vehicles', f)) {
       content.add(
-        pw.Text(
-          '${v.title} · ${v.text('registration')}',
-          style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
-        ),
+        pw.Header(level: 1, text: '${v.title} · ${v.text('registration')}'),
       );
       for (final field in fields('vehicles', f)) {
         if (v.text(field.key).isNotEmpty) {
@@ -265,7 +276,29 @@ class ReportService {
           );
         }
       }
-      content.add(pw.SizedBox(height: 10));
+      final service = store.engine.service(v);
+      final latest = store.latestReading(v.id);
+      content.add(
+        pw.Text(
+          'Next service: ${displayDate(service.nextDate)} · ${service.nextKm == null ? 'Kilometres not configured' : '${service.nextKm} km'} · ${service.label}',
+        ),
+      );
+      content.add(
+        pw.Text(
+          'Latest recorded reading: ${latest == null ? 'Not recorded' : '${latest.text('km')} km on ${displayDate(latest.date)}'}',
+        ),
+      );
+    }
+    final activity = data('activity', f);
+    if (activity.isEmpty) {
+      content.add(
+        pw.Padding(
+          padding: const pw.EdgeInsets.symmetric(vertical: 16),
+          child: pw.Text(
+            'No maintenance activity recorded in this reporting period.',
+          ),
+        ),
+      );
     }
     for (final kind in pdfKinds(f.type)) {
       final rows = data(kind, f);
@@ -280,29 +313,38 @@ class ReportService {
           pw.Padding(
             padding: const pw.EdgeInsets.only(top: 10, bottom: 4),
             child: pw.Text(
-              '${e.title} · ${store.vehicleName(e.vehicleId)}',
+              '${e.title.isEmpty ? labels[e.kind] : e.title} · ${store.vehicleName(e.vehicleId)}',
               style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
             ),
           ),
         );
-        final cells = fields(kind, f)
-            .where((field) => e.text(field.key).isNotEmpty)
-            .expand((field) {
-              final text = value(e, field);
-              return [
-                for (var offset = 0; offset < text.length; offset += 350)
-                  [
-                    offset == 0 ? field.label : '${field.label} (continued)',
-                    text.substring(
-                      offset,
-                      (offset + 350).clamp(0, text.length),
-                    ),
-                  ],
-              ];
-            })
-            .toList();
-        if (kind == 'services' || kind == 'parts') {
-          cells.add(['Total', money(e.amount('total'))]);
+        final cells = <List<String>>[];
+        void append(String label, String text) {
+          if (text.isEmpty) return;
+          for (var offset = 0; offset < text.length; offset += 350) {
+            cells.add([
+              offset == 0 ? label : '$label (continued)',
+              text.substring(offset, (offset + 350).clamp(0, text.length)),
+            ]);
+          }
+        }
+
+        for (final field in fields(kind, f)) {
+          if (e.text(field.key).isNotEmpty) {
+            append(field.label, value(e, field));
+          }
+        }
+        if (kind == 'services') {
+          for (final raw in e.data['parts'] as List? ?? []) {
+            append(
+              'Checklist task',
+              '${raw['name']} · ${raw['action'] ?? 'Replaced'}',
+            );
+          }
+          for (final id in e.data['issueIds'] as List? ?? []) {
+            final issue = store.get('$id');
+            if (issue != null) append('Discussed issue', issue.title);
+          }
         }
         if (cells.isNotEmpty) {
           content.add(
@@ -322,14 +364,6 @@ class ReportService {
             ),
           );
         }
-        if (e.data['serviceId'] != null) {
-          content.add(
-            pw.Text(
-              'Included in service invoice',
-              style: const pw.TextStyle(fontSize: 8),
-            ),
-          );
-        }
       }
     }
     doc.addPage(
@@ -340,7 +374,7 @@ class ReportService {
         footer: (c) => pw.Align(
           alignment: pw.Alignment.centerRight,
           child: pw.Text(
-            'MyGarage • ${c.pageNumber} / ${c.pagesCount}',
+            'MyGarage · ${c.pageNumber} / ${c.pagesCount}',
             style: const pw.TextStyle(fontSize: 8),
           ),
         ),
@@ -352,92 +386,55 @@ class ReportService {
 
   List<int> _excel(ReportFilter f) {
     final workbook = x.Excel.createExcel();
-    workbook.rename('Sheet1', 'Summary');
-    final summary = workbook['Summary'];
-    void row(x.Sheet sheet, List<String> cells) => sheet.appendRow(
-      cells.map<x.CellValue>((c) => x.TextCellValue(c)).toList(),
-    );
-    row(summary, ['MyGarage', f.type]);
-    row(summary, ['Reporting period', f.description]);
-    row(summary, [
-      'Generated',
-      DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now()),
-    ]);
-    row(summary, [
-      'Vehicle',
-      f.vehicleId == null ? 'All vehicles' : store.vehicleName(f.vehicleId!),
-    ]);
-    final expenses = data('expenses', f);
-    summary.appendRow([
-      x.TextCellValue('Overall expenditure'),
-      x.DoubleCellValue(
-        expenses.fold<int>(0, (s, e) => s + e.amount('total')) / 100,
-      ),
-    ]);
-    summary.cell(x.CellIndex.indexByString('B5')).cellStyle = x.CellStyle(
-      numberFormat: x.NumFormat.custom(formatCode: '"₹" #,##0.00'),
-    );
-    row(summary, [
-      'Accounting',
-      'Service-linked parts are included only in service expenses.',
-    ]);
+    workbook.rename('Sheet1', 'Vehicles');
     const names = {
-      'vehicles': 'Vehicle Details',
+      'vehicles': 'Vehicles',
       'services': 'Service History',
-      'parts': 'Spare Parts History',
-      'expenses': 'Expenses',
-      'insurance': 'Insurance History',
-      'documents': 'Document Details',
+      'parts': 'Parts Replacement History',
+      'fuel': 'Fuel Refill History',
+      'odometer': 'Odometer History',
+      'insurance': 'Insurance',
+      'documents': 'Documents',
       'reminders': 'Maintenance Reminders',
-      'centres': 'Service Centre Details',
+      'issues': 'Vehicle Issues',
+      'activity': 'Activity Timeline',
     };
     for (final section in names.entries) {
       final sheet = workbook[section.value];
       final specs = fields(section.key, f);
-      final hasTotal = ['services', 'parts'].contains(section.key);
-      row(sheet, [
-        'Vehicle name',
-        'Registration number',
-        ...specs.map((s) => s.label),
-        if (hasTotal) 'Total (₹)',
-        if (section.key == 'parts') 'Accounting source',
+      sheet.appendRow([
+        x.TextCellValue('Vehicle name'),
+        x.TextCellValue('Registration number'),
+        ...specs.map((s) => x.TextCellValue(s.label)),
       ]);
       final entries = data(section.key, f);
       for (final e in entries) {
-        final v = section.key == 'vehicles' ? e : store.get(e.vehicleId);
+        final vehicle = section.key == 'vehicles' ? e : store.get(e.vehicleId);
         final cells = <x.CellValue?>[
-          x.TextCellValue(v?.title ?? ''),
-          x.TextCellValue(v?.text('registration') ?? ''),
+          x.TextCellValue(vehicle?.title ?? 'All vehicles'),
+          x.TextCellValue(vehicle?.text('registration') ?? ''),
         ];
         for (final spec in specs) {
           final raw = e.text(spec.key);
-          final d = DateTime.tryParse(raw);
+          final date = DateTime.tryParse(raw);
           cells.add(
             raw.isEmpty
                 ? null
-                : spec.type == 'money'
-                ? x.DoubleCellValue(e.amount(spec.key) / 100)
-                : spec.type == 'date' && d != null
-                ? x.DateCellValue(year: d.year, month: d.month, day: d.day)
+                : spec.type == 'date' && date != null
+                ? x.DateCellValue(
+                    year: date.year,
+                    month: date.month,
+                    day: date.day,
+                  )
                 : ['number', 'decimal'].contains(spec.type)
-                ? x.DoubleCellValue(double.tryParse(raw) ?? 0)
-                : x.TextCellValue(raw),
-          );
-        }
-        if (hasTotal) cells.add(x.DoubleCellValue(e.amount('total') / 100));
-        if (section.key == 'parts') {
-          cells.add(
-            x.TextCellValue(
-              e.data['serviceId'] == null
-                  ? 'Standalone'
-                  : 'Included in service',
-            ),
+                ? x.DoubleCellValue(decimal(raw))
+                : x.TextCellValue(value(e, spec)),
           );
         }
         sheet.appendRow(cells);
       }
       for (var col = 0; col < sheet.maxColumns; col++) {
-        sheet.setColumnWidth(col, col < 2 ? 24 : 28);
+        sheet.setColumnWidth(col, col < 2 ? 24 : 30);
         sheet
             .cell(x.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: 0))
             .cellStyle = x.CellStyle(
@@ -446,62 +443,19 @@ class ReportService {
           fontColorHex: x.ExcelColor.white,
         );
       }
-      for (var i = 0; i < specs.length + (hasTotal ? 1 : 0); i++) {
-        final type = i < specs.length ? specs[i].type : 'money';
-        if (!['money', 'date'].contains(type)) continue;
-        for (var r = 1; r <= entries.length; r++) {
-          sheet
-              .cell(
-                x.CellIndex.indexByColumnRow(columnIndex: i + 2, rowIndex: r),
-              )
-              .cellStyle = x.CellStyle(
-            numberFormat: x.NumFormat.custom(
-              formatCode: type == 'money' ? '"₹" #,##0.00' : 'dd/mm/yyyy',
-            ),
-          );
-        }
-        if (type == 'money' && entries.isNotEmpty) {
-          final column = x.CellIndex.indexByColumnRow(
-            columnIndex: i + 2,
-            rowIndex: 0,
-          ).cellId.replaceAll('1', '');
-          sheet.cell(
-              x.CellIndex.indexByColumnRow(
-                columnIndex: i + 2,
-                rowIndex: entries.length + 1,
-              ),
-            )
-            ..value = x.FormulaCellValue(
-              'SUM(${column}2:$column${entries.length + 1})',
-            )
-            ..cellStyle = x.CellStyle(
-              bold: true,
-              numberFormat: x.NumFormat.custom(formatCode: '"₹" #,##0.00'),
+      for (var i = 0; i < specs.length; i++) {
+        if (specs[i].type == 'date') {
+          for (var r = 1; r <= entries.length; r++) {
+            sheet
+                .cell(
+                  x.CellIndex.indexByColumnRow(columnIndex: i + 2, rowIndex: r),
+                )
+                .cellStyle = x.CellStyle(
+              numberFormat: x.NumFormat.custom(formatCode: 'dd/mm/yyyy'),
             );
+          }
         }
       }
-    }
-    summary.setColumnWidth(0, 28);
-    summary.setColumnWidth(1, 65);
-    for (var col = 0; col < 2; col++) {
-      summary
-          .cell(x.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: 0))
-          .cellStyle = x.CellStyle(
-        bold: true,
-        backgroundColorHex: x.ExcelColor.fromHexString('#14243B'),
-        fontColorHex: x.ExcelColor.white,
-      );
-    }
-    final expenseAmountColumn = x.CellIndex.indexByColumnRow(
-      columnIndex:
-          fields('expenses', f).indexWhere((s) => s.key == 'total') + 2,
-      rowIndex: 0,
-    ).cellId.replaceAll('1', '');
-    if (expenses.isNotEmpty) {
-      summary.cell(x.CellIndex.indexByString('B5')).value = x.FormulaCellValue(
-        "SUM('Expenses'!$expenseAmountColumn"
-        "2:$expenseAmountColumn${expenses.length + 1})",
-      );
     }
     // Add standard OOXML panes, filters, and recalculation settings.
     final archive = ZipDecoder().decodeBytes(workbook.encode()!);

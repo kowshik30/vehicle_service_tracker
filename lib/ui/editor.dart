@@ -15,12 +15,14 @@ class RecordEditor extends StatefulWidget {
     this.entry,
     this.vehicleId,
     this.inline = false,
+    this.initialData,
   });
   final GarageStore store;
   final String kind;
   final Entry? entry;
   final String? vehicleId;
   final bool inline;
+  final Map<String, dynamic>? initialData;
   @override
   State<RecordEditor> createState() => _RecordEditorState();
 }
@@ -36,28 +38,40 @@ class _RecordEditorState extends State<RecordEditor> {
   @override
   void initState() {
     super.initState();
-    data = {...?widget.entry?.data};
+    data = {...?widget.initialData, ...?widget.entry?.data};
     data['parts'] = [
       for (final part in (data['parts'] as List? ?? []))
         Map<String, dynamic>.from(part as Map),
     ];
-    vehicle = widget.entry?.vehicleId ?? widget.vehicleId;
-    if (vehicle == null && widget.store.list('vehicles').length == 1) {
-      vehicle = widget.store.list('vehicles').first.id;
+    vehicle = widget.entry?.vehicleId.isNotEmpty == true
+        ? widget.entry!.vehicleId
+        : widget.vehicleId;
+    if (vehicle == null && widget.store.activeVehicles.length == 1) {
+      vehicle = widget.store.activeVehicles.first.id;
     }
     if (widget.entry == null) {
       for (final f in schemas[widget.kind]!) {
-        if (f.required && f.type == 'date') data[f.key] = today();
+        if (f.required && f.type == 'date') data[f.key] ??= today();
       }
-      if (widget.kind == 'parts') data['quantity'] = '1';
+      if (widget.kind == 'parts') data['action'] ??= 'Replaced';
+      if (widget.kind == 'services') {
+        data['status'] ??= 'Completed';
+        data['serviceType'] ??= 'General service';
+      }
+      if (widget.kind == 'issues') data['status'] ??= 'Open';
+      if (widget.kind == 'vehicles') {
+        data['weeklyEnabled'] = widget.store.settings['weeklyEnabled'] != false;
+        data['weeklyDay'] = widget.store.settings['weeklyDay'] ?? 'Sunday';
+        data['weeklyTime'] = widget.store.settings['weeklyTime'] ?? '18:00';
+        data['serviceIntervalKm'] =
+            widget.store.settings['defaultServiceKm'] ?? '';
+        data['serviceIntervalMonths'] =
+            widget.store.settings['defaultServiceMonths'] ?? '';
+      }
     }
     controllers = {
       for (final f in schemas[widget.kind]!)
-        f.key: TextEditingController(
-          text: f.type == 'money' && data[f.key] != null
-              ? (number(data[f.key]) / 100).toStringAsFixed(2)
-              : '${data[f.key] ?? ''}',
-        ),
+        f.key: TextEditingController(text: '${data[f.key] ?? ''}'),
     };
   }
 
@@ -82,7 +96,7 @@ class _RecordEditorState extends State<RecordEditor> {
     };
     for (final f in schemas[widget.kind]!) {
       final value = controllers[f.key]!.text.trim();
-      result[f.key] = f.type == 'money' ? paise(value) : value;
+      result[f.key] = f.type == 'bool' ? value == 'true' : value;
     }
     return result;
   }
@@ -92,11 +106,6 @@ class _RecordEditorState extends State<RecordEditor> {
     setState(() => saving = true);
     try {
       final result = collect();
-      if (widget.kind == 'services' && serviceTotal(result) < 0) {
-        throw const FormatException(
-          'Discount cannot exceed the service charges.',
-        );
-      }
       if (widget.kind == 'insurance' &&
           result['expiryDate'].toString().compareTo(
                 result['startDate'].toString(),
@@ -133,7 +142,98 @@ class _RecordEditorState extends State<RecordEditor> {
       if (widget.kind == 'vehicles') {
         result['registration'] = '${result['registration']}'.toUpperCase();
       }
-      if (widget.kind == 'parts') result['total'] = partTotal(result);
+      if (widget.kind == 'vehicles' &&
+          '${result['initialKm']}'.isNotEmpty &&
+          '${result['initialDate']}'.isEmpty) {
+        result['initialDate'] = today();
+      }
+      if (['odometer', 'fuel'].contains(widget.kind) &&
+          '${result['date']}'.compareTo(today()) > 0) {
+        throw const FormatException(
+          'A recorded reading or refill cannot be in the future.',
+        );
+      }
+      if (widget.kind == 'services') {
+        for (final p in result['parts'] as List? ?? []) {
+          p['date'] = result['date'];
+          if ('${result['km']}'.isNotEmpty) p['km'] = result['km'];
+        }
+      }
+      if (widget.kind == 'services' && result['status'] == 'Completed') {
+        if ('${result['date']}'.compareTo(today()) > 0) {
+          throw const FormatException(
+            'A completed service cannot be in the future.',
+          );
+        }
+        final reset = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Reset regular service schedule?'),
+            content: const Text(
+              'Choose Reset for a qualifying regular service. A minor repair or inspection can keep the existing schedule.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Keep schedule'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Reset schedule'),
+              ),
+            ],
+          ),
+        );
+        if (reset == null) {
+          if (mounted) setState(() => saving = false);
+          return;
+        }
+        result['resetSchedule'] = reset;
+      }
+      if (widget.kind == 'issues' && result['status'] == 'Resolved') {
+        if (widget.entry?.text('status') != 'Resolved') {
+          result['resolvedDate'] = today();
+        }
+      }
+      if (widget.kind == 'parts' &&
+          '${result['date']}'.compareTo(today()) > 0) {
+        throw const FormatException(
+          'Record completed maintenance using today or an earlier date. Use a part schedule for future maintenance.',
+        );
+      }
+      if (widget.kind == 'vehicles' &&
+          '${result['initialKm']}'.isNotEmpty &&
+          '${result['initialDate']}'.compareTo(today()) > 0) {
+        throw const FormatException(
+          'The initial odometer reading cannot be in the future.',
+        );
+      }
+      final conflict = widget.store.odometerConflict(
+        Entry(widget.kind, result),
+      );
+      if (conflict != null &&
+          (widget.entry?.text('km') != '${result['km']}' ||
+              widget.entry?.date != '${result['date']}' ||
+              '${result['correctionReason'] ?? ''}'.isEmpty)) {
+        if (!mounted) return;
+        final reason = await askText(
+          context,
+          'Confirm odometer correction',
+          hint: '$conflict Enter a valid reason to save.',
+        );
+        if (reason == null || reason.trim().isEmpty) {
+          if (mounted) {
+            setState(() => saving = false);
+            message(context, 'A correction reason is required.');
+          }
+          return;
+        }
+        result['correctionReason'] = reason.trim();
+      }
       if (!widget.inline) await widget.store.save(Entry(widget.kind, result));
       kept.addAll(imported);
       if (mounted) Navigator.pop(context, result);
@@ -165,6 +265,14 @@ class _RecordEditorState extends State<RecordEditor> {
     if (result != null) {
       result['date'] = controllers['date']!.text;
       result['km'] = controllers['km']!.text;
+      if (!mounted) {
+        final id = result['attachment'] as String?;
+        if (id != null && id.isNotEmpty && id != entry?.text('attachment')) {
+          final file = File(widget.store.attachmentPath(id));
+          if (await file.exists()) await file.delete();
+        }
+        return;
+      }
       final id = result['attachment'] as String?;
       if (id != null && id.isNotEmpty && id != entry?.text('attachment')) {
         imported.add(id);
@@ -182,9 +290,41 @@ class _RecordEditorState extends State<RecordEditor> {
   Widget field(FieldSpec f) {
     final c = controllers[f.key]!;
     final label = '${f.label}${f.required ? ' *' : ''}';
+    if (f.type == 'bool') {
+      return SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(f.label),
+        value: c.text == 'true',
+        onChanged: (value) => setState(() => c.text = '$value'),
+      );
+    }
+    if (f.type == 'time') {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(f.label),
+        subtitle: Text(c.text.isEmpty ? '18:00' : c.text),
+        trailing: const Icon(Icons.schedule),
+        onTap: () async {
+          final pieces = (c.text.isEmpty ? '18:00' : c.text).split(':');
+          final value = await showTimePicker(
+            context: context,
+            initialTime: TimeOfDay(
+              hour: number(pieces.first),
+              minute: number(pieces.last),
+            ),
+          );
+          if (value != null && mounted) {
+            setState(
+              () => c.text =
+                  '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}',
+            );
+          }
+        },
+      );
+    }
     if (f.type == 'choice') {
       return DropdownButtonFormField<String>(
-        initialValue: c.text.isEmpty ? null : c.text,
+        initialValue: f.options.contains(c.text) ? c.text : null,
         isExpanded: true,
         decoration: InputDecoration(labelText: label),
         items: f.options
@@ -305,12 +445,12 @@ class _RecordEditorState extends State<RecordEditor> {
         ),
       );
     }
-    final numeric = ['money', 'number', 'decimal'].contains(f.type);
+    final numeric = ['number', 'decimal'].contains(f.type);
     return TextFormField(
       controller: c,
       decoration: InputDecoration(
         labelText: label,
-        prefixText: f.type == 'money' ? '₹ ' : null,
+
         helperText: f.key == 'partsCharge'
             ? 'Only charges not already entered in itemised parts below'
             : null,
@@ -339,6 +479,12 @@ class _RecordEditorState extends State<RecordEditor> {
           if (f.type == 'number' && n != n.roundToDouble()) {
             return 'Use a whole number';
           }
+          if (f.key.toLowerCase().contains('months') && n > 1200) {
+            return 'Use an interval up to 1200 months';
+          }
+          if (f.key == 'year' && (n < 1900 || n > 2200)) {
+            return 'Enter a year from 1900 to 2200';
+          }
           if (f.key == 'ncb' && n > 100) {
             return 'Use a percentage between 0 and 100';
           }
@@ -351,10 +497,17 @@ class _RecordEditorState extends State<RecordEditor> {
   @override
   Widget build(BuildContext context) {
     final specs = schemas[widget.kind]!;
-    final vehicles = widget.store.list('vehicles');
+    final vehicles = widget.store
+        .list('vehicles')
+        .where((v) => v.data['archived'] != true || v.id == vehicle)
+        .toList();
     final partNames = widget.store.get(vehicle ?? '')?.text('type') == 'Car'
         ? carParts
         : bikeParts;
+    final custom = List<String>.from(
+      widget.store.settings['customParts'] as List? ?? [],
+    );
+    final commonParts = {...partNames, ...custom}.toList();
     return PopScope(
       canPop: !saving,
       child: Scaffold(
@@ -385,7 +538,12 @@ class _RecordEditorState extends State<RecordEditor> {
                           ),
                         )
                         .toList(),
-                    onChanged: (id) => setState(() => vehicle = id),
+                    onChanged: widget.entry == null
+                        ? (id) => setState(() {
+                            vehicle = id;
+                            data['issueIds'] = <String>[];
+                          })
+                        : null,
                     validator: (v) => v == null ? 'Choose a vehicle' : null,
                   ),
                 ),
@@ -398,7 +556,7 @@ class _RecordEditorState extends State<RecordEditor> {
                           'Choose a common part (or type a custom name below)',
                     ),
                     isExpanded: true,
-                    items: partNames
+                    items: commonParts
                         .map((p) => DropdownMenuItem(value: p, child: Text(p)))
                         .toList(),
                     onChanged: (v) =>
@@ -433,65 +591,159 @@ class _RecordEditorState extends State<RecordEditor> {
                   ),
                 ),
               for (final spec in specs.where(
-                (s) => !widget.inline || !['date', 'km'].contains(s.key),
+                (s) =>
+                    (!widget.inline || !['date', 'km'].contains(s.key)) &&
+                    (widget.kind != 'fuel' ||
+                        (widget.store.get(vehicle ?? '')?.text('fuel') ==
+                                'Electric'
+                            ? s.key != 'quantity'
+                            : s.key != 'energy')),
               ))
                 Padding(
                   padding: const EdgeInsets.only(bottom: 18),
                   child: field(spec),
                 ),
               if (widget.kind == 'services') ...[
-                Row(
+                ExpansionTile(
+                  title: const Text('Maintenance checklist'),
+                  subtitle: const Text(
+                    'Choose tasks, then record what was done',
+                  ),
                   children: [
-                    const Expanded(child: Text('Itemised spare parts')),
-                    TextButton.icon(
-                      onPressed: saving ? null : () => addPart(),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add part'),
-                    ),
+                    for (final name in commonParts)
+                      CheckboxListTile(
+                        title: Text(name),
+                        value: (data['parts'] as List).any(
+                          (p) => partKey('${p['name']}') == partKey(name),
+                        ),
+                        onChanged: saving
+                            ? null
+                            : (checked) => setState(() {
+                                if (checked == true) {
+                                  (data['parts'] as List).add({
+                                    'id': newId(),
+                                    'name': name,
+                                    'action': 'Inspected',
+                                    'date': controllers['date']!.text,
+                                    'km': controllers['km']!.text,
+                                  });
+                                } else {
+                                  (data['parts'] as List).removeWhere(
+                                    (p) =>
+                                        partKey('${p['name']}') ==
+                                        partKey(name),
+                                  );
+                                }
+                              }),
+                      ),
                   ],
                 ),
                 for (var i = 0; i < (data['parts'] as List).length; i++)
                   Card(
-                    child: ListTile(
-                      title: Text('${data['parts'][i]['name']}'),
-                      subtitle: Text(
-                        money(
-                          partTotal(
-                            Map<String, dynamic>.from(data['parts'][i] as Map),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          title: Text('${data['parts'][i]['name']}'),
+                          subtitle: Text('${data['parts'][i]['brand'] ?? ''}'),
+                          onTap: () => addPart(i),
+                          trailing: IconButton(
+                            onPressed: saving
+                                ? null
+                                : () => setState(
+                                    () => (data['parts'] as List).removeAt(i),
+                                  ),
+                            icon: const Icon(Icons.close),
                           ),
                         ),
-                      ),
-                      onTap: () => addPart(i),
-                      trailing: IconButton(
-                        onPressed: () =>
-                            setState(() => (data['parts'] as List).removeAt(i)),
-                        icon: const Icon(Icons.delete_outline),
-                      ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                          child: DropdownButtonFormField<String>(
+                            key: ValueKey(
+                              '${data['parts'][i]['id']}-${data['parts'][i]['action']}',
+                            ),
+                            initialValue:
+                                '${data['parts'][i]['action'] ?? 'Replaced'}',
+                            decoration: const InputDecoration(
+                              labelText: 'Action',
+                            ),
+                            items: taskActions
+                                .map(
+                                  (a) => DropdownMenuItem(
+                                    value: a,
+                                    child: Text(a),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: saving
+                                ? null
+                                : (a) => setState(
+                                    () => data['parts'][i]['action'] = a,
+                                  ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(18),
-                    child: Text(
-                      'Total: ${money(serviceTotal(collect()))}',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
+                TextButton.icon(
+                  onPressed: saving ? null : () => addPart(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Custom part / maintenance task'),
                 ),
+                if (vehicle != null)
+                  ExpansionTile(
+                    title: const Text('Issues to discuss with the mechanic'),
+                    children: [
+                      for (final issue
+                          in widget.store
+                              .list('issues', vehicle)
+                              .where(
+                                (i) =>
+                                    i.text('status') != 'Resolved' ||
+                                    (data['issueIds'] as List? ?? []).contains(
+                                      i.id,
+                                    ),
+                              ))
+                        CheckboxListTile(
+                          title: Text(issue.title),
+                          subtitle: Text(issue.text('description')),
+                          value: (data['issueIds'] as List? ?? []).contains(
+                            issue.id,
+                          ),
+                          onChanged: (checked) => setState(() {
+                            final selected = List<String>.from(
+                              data['issueIds'] as List? ?? [],
+                            );
+                            if (checked == true) {
+                              selected.add(issue.id);
+                            } else {
+                              selected.remove(issue.id);
+                            }
+                            data['issueIds'] = selected;
+                          }),
+                        ),
+                      CheckboxListTile(
+                        title: const Text(
+                          'Mark selected issues resolved when this service is completed',
+                        ),
+                        value: data['resolveIssues'] == true,
+                        onChanged: (v) =>
+                            setState(() => data['resolveIssues'] = v),
+                      ),
+                    ],
+                  ),
               ],
-              if (widget.kind == 'parts')
+              if (widget.kind == 'odometer' && vehicle != null)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 20),
+                  padding: const EdgeInsets.only(bottom: 16),
                   child: Text(
-                    'Total: ${money(partTotal(collect()))}',
-                    style: Theme.of(context).textTheme.titleLarge,
+                    'Previous reading: ${widget.store.latestReading(vehicle!)?.text('km') ?? '—'} km · ${displayDate(widget.store.latestReading(vehicle!)?.date)}',
                   ),
                 ),
-              if (widget.kind == 'expenses')
+              if (widget.kind == 'parts' || widget.kind == 'schedules')
                 const Padding(
                   padding: EdgeInsets.only(bottom: 16),
                   child: Text(
-                    'Services, standalone parts and insurance already appear in expenses automatically. Add only additional expenses here.',
+                    'Intervals are owner or mechanic recommendations, not a guarantee of mechanical condition or safety. Leave intervals blank to keep history only.',
                   ),
                 ),
               FilledButton.icon(

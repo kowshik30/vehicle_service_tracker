@@ -40,7 +40,7 @@ class BackupService {
     }
     final metadata = {
       'format': 'MyGarage',
-      'version': 1,
+      'version': 2,
       'createdAt': DateTime.now().toIso8601String(),
       'vehicles': vehicleCount,
       'records': recordCount,
@@ -155,7 +155,7 @@ class BackupService {
     final meta = Map<String, dynamic>.from(
       jsonDecode(utf8.decode(files['metadata.json']!)) as Map,
     );
-    if (meta['format'] != 'MyGarage' || meta['version'] != 1) {
+    if (meta['format'] != 'MyGarage' || ![1, 2].contains(meta['version'])) {
       throw const FormatException('Unsupported backup version.');
     }
     final sums = Map<String, dynamic>.from(meta['checksums'] as Map);
@@ -169,7 +169,7 @@ class BackupService {
       throw const FormatException('Missing records checksum.');
     }
     final snapshot = jsonDecode(utf8.decode(files['records.json']!)) as Map;
-    if (snapshot['version'] != 1) {
+    if (![1, 2].contains(snapshot['version'])) {
       throw const FormatException('Unsupported database version.');
     }
     for (final name in files.keys) {
@@ -183,12 +183,16 @@ class BackupService {
     final entries = <Entry>[];
     final ids = <String>{};
     for (final raw in snapshot['records'] as List) {
-      if (!schemas.containsKey(raw['kind']) && raw['kind'] != 'history') {
+      if (!schemas.containsKey(raw['kind']) &&
+          !internalKinds.contains(raw['kind']) &&
+          !legacyKinds.contains(raw['kind'])) {
         throw const FormatException('Unknown record type.');
       }
-      final entry = Entry(
-        raw['kind'] as String,
-        Map<String, dynamic>.from(raw['data'] as Map),
+      final entry = upgradeEntry(
+        Entry(
+          raw['kind'] as String,
+          Map<String, dynamic>.from(raw['data'] as Map),
+        ),
       );
       if (entry.id.isEmpty || !ids.add(entry.id)) {
         throw const FormatException('Duplicate or missing record ID.');
@@ -222,6 +226,34 @@ class BackupService {
         throw const FormatException('Record references a missing vehicle.');
       }
     }
+    final byId = {for (final e in entries) e.id: e};
+    for (final e in entries) {
+      if (e.kind == 'services') {
+        for (final id in e.data['issueIds'] as List? ?? []) {
+          final issue = byId[id];
+          if (issue?.kind != 'issues' || issue?.vehicleId != e.vehicleId) {
+            throw const FormatException('Invalid service issue link.');
+          }
+        }
+      }
+      if (e.kind == 'issues') {
+        for (final id in e.data['serviceIds'] as List? ?? []) {
+          final service = byId[id];
+          if (service?.kind != 'services' ||
+              service?.vehicleId != e.vehicleId) {
+            throw const FormatException('Invalid issue service link.');
+          }
+        }
+      }
+      if (e.kind == 'odometer' && e.text('sourceId').isNotEmpty) {
+        final source = byId[e.text('sourceId')];
+        if (source == null ||
+            (source.kind == 'vehicles' ? source.id : source.vehicleId) !=
+                e.vehicleId) {
+          throw const FormatException('Invalid odometer source link.');
+        }
+      }
+    }
     void validateAttachments(dynamic data) {
       if (data is Map) {
         for (final e in data.entries) {
@@ -248,7 +280,35 @@ class BackupService {
     for (final e in entries) {
       validateAttachments(e.data);
     }
-    final config = Map<String, dynamic>.from(snapshot['settings'] as Map);
+    if (snapshot['version'] == 1) {
+      for (final service
+          in entries
+              .where(
+                (r) =>
+                    r.kind == 'services' &&
+                    r.text('status') == 'Completed' &&
+                    r.text('km').isNotEmpty,
+              )
+              .toList()) {
+        final id = 'reading-${service.id}';
+        if (ids.add(id)) {
+          entries.add(
+            Entry('odometer', {
+              'id': id,
+              'vehicleId': service.vehicleId,
+              'date': service.date,
+              'km': service.text('km'),
+              'sourceId': service.id,
+              'sourceKind': 'services',
+              'name': 'Service odometer',
+              'recordedAt': service.date,
+            }),
+          );
+        }
+      }
+    }
+    final config = Map<String, dynamic>.from(snapshot['settings'] as Map)
+      ..['modelVersion'] = 2;
     validateSettings(config);
     return BackupPreview(entries, config, files, meta);
   }
@@ -275,6 +335,9 @@ class BackupService {
               DateTime.parse(raw).toIso8601String().split('T').first != raw)) {
         throw FormatException('Invalid ${f.label}.');
       }
+      if (f.key.toLowerCase().contains('months') && number(raw) > 1200) {
+        throw const FormatException('Maintenance interval is too large.');
+      }
       if (f.type == 'choice' && !f.options.contains(raw)) {
         throw FormatException('Invalid ${f.label}.');
       }
@@ -289,7 +352,16 @@ class BackupService {
           throw FormatException('Invalid ${f.label}.');
         }
       }
-      if (!['money', 'number', 'decimal'].contains(f.type) && raw is! String) {
+      if (f.type == 'bool' && raw is! bool) {
+        throw FormatException('Invalid ${f.label}.');
+      }
+      if (f.type == 'time' &&
+          (raw is! String ||
+              !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(raw))) {
+        throw FormatException('Invalid ${f.label}.');
+      }
+      if (!['bool', 'money', 'number', 'decimal'].contains(f.type) &&
+          raw is! String) {
         throw FormatException('Invalid ${f.label}.');
       }
     }
@@ -302,13 +374,7 @@ class BackupService {
         }
         validateRecord(part);
       }
-      final total = serviceTotal(entry.data);
-      if (total < 0) {
-        throw const FormatException('Service discount exceeds charges.');
-      }
-      entry.data['total'] = total;
     }
-    if (entry.kind == 'parts') entry.data['total'] = partTotal(entry.data);
     if (entry.kind == 'insurance' &&
         entry.text('expiryDate').compareTo(entry.text('startDate')) < 0) {
       throw const FormatException('Invalid policy dates.');
@@ -347,6 +413,48 @@ class BackupService {
     if (config['snoozeDays'] != null &&
         ![1, 3, 7].contains(config['snoozeDays'])) {
       throw const FormatException('Unsupported snooze duration.');
+    }
+    for (final key in [
+      'upcomingKm',
+      'approachingKm',
+      'defaultServiceKm',
+      'defaultServiceMonths',
+      'staleDays',
+    ]) {
+      final value = config[key];
+      if (value != null && (value is! int || value < 0 || value > 10000000)) {
+        throw const FormatException('Invalid maintenance setting.');
+      }
+    }
+    for (final key in [
+      'weeklyEnabled',
+      'documentRemindersEnabled',
+      'notificationsEnabled',
+    ]) {
+      if (config[key] != null && config[key] is! bool) {
+        throw const FormatException('Invalid notification preference.');
+      }
+    }
+    if (config['weeklyDay'] != null &&
+        !weekdays.contains(config['weeklyDay'])) {
+      throw const FormatException('Invalid weekly day.');
+    }
+    if (config['weeklyTime'] != null &&
+        !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$')
+            .hasMatch('${config['weeklyTime']}')) {
+      throw const FormatException('Invalid weekly time.');
+    }
+    for (final key in ['serviceLeadDays', 'documentLeadDays']) {
+      final value = config[key];
+      if (value != null &&
+          (value is! List || value.any((d) => d is! int || d < 0 || d > 365))) {
+        throw const FormatException('Invalid reminder lead times.');
+      }
+    }
+    if (config['customParts'] != null &&
+        (config['customParts'] is! List ||
+            (config['customParts'] as List).any((s) => s is! String))) {
+      throw const FormatException('Invalid custom parts.');
     }
     if (config['theme'] != null &&
         !['System', 'Light', 'Dark'].contains(config['theme'])) {

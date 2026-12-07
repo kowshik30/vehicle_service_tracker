@@ -73,9 +73,44 @@ class _MyGarageState extends State<MyGarage> with WidgetsBindingObserver {
       if (mounted) {
         nav.currentState?.popUntil((r) => r.isFirst);
         setState(() {
-          selected = 3;
+          selected = 2;
           reportsVersion++;
         });
+      }
+    };
+    widget.notifications.openOdometer = (vehicle) {
+      final context = nav.currentContext;
+      if (context != null) {
+        nav.currentState?.push(
+          MaterialPageRoute<void>(
+            builder: (_) =>
+                OdometerUpdateScreen(store: widget.store, vehicleId: vehicle),
+          ),
+        );
+      }
+    };
+    widget.notifications.openVehicle = (vehicle, plan) {
+      final context = nav.currentContext;
+      final entry = widget.store.get(vehicle);
+      if (context == null || entry == null) return;
+      if (plan) {
+        editRecord(
+          context,
+          widget.store,
+          'services',
+          vehicleId: vehicle,
+          initialData: {
+            'status': 'Planned',
+            'date': today(),
+            'serviceType': 'General service',
+          },
+        );
+      } else {
+        nav.currentState?.push(
+          MaterialPageRoute<void>(
+            builder: (_) => VehicleProfile(store: widget.store, vehicle: entry),
+          ),
+        );
       }
     };
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -163,8 +198,16 @@ class _MyGarageState extends State<MyGarage> with WidgetsBindingObserver {
               onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute<void>(
-                  builder: (_) =>
-                      RecordsScreen(store: widget.store, kind: 'reminders'),
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Reminders')),
+                    body: RemindersScreen(
+                      store: widget.store,
+                      openReports: () {
+                        nav.currentState?.popUntil((r) => r.isFirst);
+                        setState(() => selected = 2);
+                      },
+                    ),
+                  ),
                 ),
               ),
               icon: Badge(
@@ -177,47 +220,40 @@ class _MyGarageState extends State<MyGarage> with WidgetsBindingObserver {
           ],
         ),
         body: switch (selected) {
-          1 => GarageScreen(store: widget.store),
-          3 => ReportsScreen(
+          1 => RemindersScreen(
+            store: widget.store,
+            openReports: () => setState(() {
+              selected = 2;
+              reportsVersion++;
+            }),
+          ),
+          2 => ReportsScreen(
             key: ValueKey(reportsVersion),
             store: widget.store,
             notifications: widget.notifications,
           ),
-          4 => SettingsScreen(
+          3 => SettingsScreen(
             store: widget.store,
             security: widget.security,
             notifications: widget.notifications,
             onLock: () => setState(() => locked = true),
+            onReports: () => setState(() => selected = 2),
           ),
-          _ => Dashboard(
-            store: widget.store,
-            notifications: widget.notifications,
-            reports: () => setState(() => selected = 3),
-          ),
+          _ => GarageScreen(store: widget.store),
         },
         bottomNavigationBar: NavigationBar(
           selectedIndex: selected,
-          onDestinationSelected: (i) {
-            if (i == 2) {
-              showAdd(context, widget.store);
-            } else {
-              setState(() => selected = i);
-            }
-          },
+          onDestinationSelected: (i) => setState(() => selected = i),
           destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.home_outlined),
-              selectedIcon: Icon(Icons.home),
-              label: 'Home',
-            ),
             NavigationDestination(
               icon: Icon(Icons.garage_outlined),
               selectedIcon: Icon(Icons.garage),
               label: 'My Garage',
             ),
             NavigationDestination(
-              icon: Icon(Icons.add_circle_outline),
-              label: 'Add',
+              icon: Icon(Icons.notifications_outlined),
+              selectedIcon: Icon(Icons.notifications),
+              label: 'Reminders',
             ),
             NavigationDestination(
               icon: Icon(Icons.assessment_outlined),
@@ -236,42 +272,21 @@ class _MyGarageState extends State<MyGarage> with WidgetsBindingObserver {
   );
 }
 
-Future<void> showAdd(BuildContext context, GarageStore store) async {
-  final kind = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (c) => SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final kind in schemas.keys)
-              ListTile(
-                leading: Icon(
-                  kind == 'vehicles'
-                      ? Icons.directions_car
-                      : kind == 'documents'
-                      ? Icons.description_outlined
-                      : Icons.add_circle_outline,
-                ),
-                title: Text('Add ${labels[kind]}'),
-                onTap: () => Navigator.pop(c, kind),
-              ),
-          ],
-        ),
-      ),
-    ),
-  );
-  if (kind != null && context.mounted) await editRecord(context, store, kind);
-}
-
-class GarageScreen extends StatelessWidget {
+class GarageScreen extends StatefulWidget {
   const GarageScreen({super.key, required this.store});
   final GarageStore store;
   @override
+  State<GarageScreen> createState() => _GarageScreenState();
+}
+
+class _GarageScreenState extends State<GarageScreen> {
+  bool archived = false;
+  @override
   Widget build(BuildContext context) {
-    final vehicles = store.list('vehicles');
+    final vehicles = widget.store
+        .list('vehicles')
+        .where((v) => (v.data['archived'] == true) == archived)
+        .toList();
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -279,56 +294,85 @@ class GarageScreen extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                'My Garage',
+                archived ? 'Archived vehicles' : 'My Garage',
                 style: Theme.of(context).textTheme.headlineMedium,
               ),
             ),
-            IconButton(
-              onPressed: () => editRecord(context, store, 'vehicles'),
-              icon: const Icon(Icons.add_circle_outline),
+            PopupMenuButton<bool>(
+              tooltip: 'Active or archived vehicles',
+              onSelected: (v) => setState(() => archived = v),
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: false,
+                  child: Text('Active vehicles'),
+                ),
+                const PopupMenuItem(
+                  value: true,
+                  child: Text('Archived vehicles'),
+                ),
+              ],
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        const Text('Choose a vehicle to view its maintenance diary.'),
+        const SizedBox(height: 16),
+        for (final v in vehicles) vehicleCard(context, widget.store, v),
         if (vehicles.isEmpty)
           EmptyState(
-            'Your garage starts here',
-            'Add a bike, scooter or car to begin your private service diary.',
-            action: FilledButton(
-              onPressed: () => editRecord(context, store, 'vehicles'),
-              child: const Text('Add vehicle'),
-            ),
+            archived ? 'No archived vehicles' : 'Your garage starts here',
+            archived ? 'Archived vehicle history will remain available here.' : 'Add a bike, scooter or car. Your records stay private on this device.',
           ),
-        for (final v in vehicles) vehicleCard(context, store, v),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: () => editRecord(context, widget.store, 'vehicles'),
+          icon: const Icon(Icons.add),
+          label: const Text('Add vehicle'),
+        ),
       ],
     );
   }
 }
 
-Widget vehicleCard(BuildContext context, GarageStore store, Entry v) {
-  final services = store.list('services', v.id);
-  final last = services.isEmpty ? null : services.first;
+Widget vehicleCard(BuildContext context, GarageStore store, Entry vehicle) {
+  final schedule = store.engine.service(vehicle);
+  final alerts = store.dueReminders
+      .where(
+        (r) =>
+            r.vehicleId == vehicle.id &&
+            r.data['expiry'] == true &&
+            r.date.isNotEmpty &&
+            DateTime.parse(r.date).difference(dayNow()).inDays <= 30,
+      )
+      .toList();
   return Card(
     child: InkWell(
-      borderRadius: BorderRadius.circular(12),
       onTap: () => Navigator.push(
         context,
         MaterialPageRoute<void>(
-          builder: (_) => VehicleProfile(store: store, vehicle: v),
+          builder: (_) => VehicleProfile(store: store, vehicle: vehicle),
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(
-                  v.text('type') == 'Car'
-                      ? Icons.directions_car
-                      : Icons.two_wheeler,
-                  size: 36,
-                  color: Theme.of(context).colorScheme.primary,
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    vehicle.text('type') == 'Car'
+                        ? Icons.directions_car_outlined
+                        : Icons.two_wheeler,
+                    color: Theme.of(context).colorScheme.primary,
+                    size: 32,
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -336,14 +380,13 @@ Widget vehicleCard(BuildContext context, GarageStore store, Entry v) {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        v.title,
+                        vehicle.title,
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
-                      Text('${v.text('manufacturer')} ${v.text('model')}'),
                       Text(
-                        v.text('registration'),
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        '${vehicle.text('manufacturer')} ${vehicle.text('model')}',
                       ),
+                      Text(vehicle.text('registration')),
                     ],
                   ),
                 ),
@@ -352,254 +395,33 @@ Widget vehicleCard(BuildContext context, GarageStore store, Entry v) {
             ),
             const Divider(height: 28),
             Text(
-              'Last service: ${displayDate(last?.date)}${last == null || last.text('km').isEmpty ? '' : ' · ${last.text('km')} km'}',
+              vehicle.data['archived'] == true
+                  ? 'Archived · reminders paused'
+                  : 'Next service · ${schedule.label}',
+              style: TextStyle(
+                color: vehicle.data['archived'] == true
+                    ? Theme.of(context).colorScheme.onSurfaceVariant
+                    : maintenanceColor(context, schedule.status),
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Next service: ${displayDate(last?.text('nextDate'))}${last == null || last.text('nextKm').isEmpty ? '' : ' · ${last.text('nextKm')} km (recommended)'}',
-            ),
+            if (schedule.nextDate != null)
+              Text('Scheduled ${displayDate(schedule.nextDate)}'),
+            if (schedule.nextKm != null)
+              Text('Recommended at ${schedule.nextKm} km'),
+            if (alerts.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  '${alerts.first.title} · ${displayDate(alerts.first.date)}',
+                  style: TextStyle(
+                    color: Theme.of(context).extension<GarageStatus>()!.warning,
+                  ),
+                ),
+              ),
           ],
         ),
       ),
     ),
   );
-}
-
-class Dashboard extends StatelessWidget {
-  const Dashboard({
-    super.key,
-    required this.store,
-    required this.notifications,
-    required this.reports,
-  });
-  final GarageStore store;
-  final GarageNotifications notifications;
-  final VoidCallback reports;
-  @override
-  Widget build(BuildContext context) {
-    final vehicles = store.list('vehicles');
-    final now = DateTime.now();
-    final month = '${now.year}-${now.month.toString().padLeft(2, '0')}';
-    final expenses = store.expenses;
-    int sum(Iterable<Entry> rows) =>
-        rows.fold<int>(0, (s, e) => s + e.amount('total'));
-    final backups = store
-        .list('history')
-        .where((e) => e.text('format') == 'ZIP')
-        .toList();
-    final pdfs = store
-        .list('history')
-        .where((e) => e.text('format') == 'PDF')
-        .toList();
-    final due = store.dueReminders
-        .where(
-          (e) =>
-              e.date.compareTo(
-                now.add(const Duration(days: 60)).toIso8601String(),
-              ) <=
-              0,
-        )
-        .toList();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
-      children: [
-        Text(
-          'Your vehicles,\nwell looked after.',
-          style: Theme.of(context).textTheme.headlineMedium
-              ?.copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 8),
-        const Text('A private diary for every service and every journey.'),
-        const SizedBox(height: 20),
-        if (notifications.monthlyPending)
-          Card(
-            color: Theme.of(context).colorScheme.primaryContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Your monthly report is ready to export',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Export the previous month as PDF or Excel, and keep a full backup.',
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      TextButton(
-                        onPressed: reports,
-                        child: const Text('Export now'),
-                      ),
-                      TextButton(
-                        onPressed: () => notifications.snoozeMonthly(),
-                        child: const Text('Snooze'),
-                      ),
-                      TextButton(
-                        onPressed: () => notifications.skipMonth(),
-                        child: const Text('Skip month'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        LayoutBuilder(
-          builder: (c, constraints) => Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              for (final stat in [
-                ('Vehicles', '${vehicles.length}', Icons.garage_outlined),
-                (
-                  'This month',
-                  money(sum(expenses.where((e) => e.date.startsWith(month)))),
-                  Icons.calendar_month,
-                ),
-                (
-                  'Service expenses',
-                  money(
-                    sum(expenses.where((e) => e.text('source') == 'services')),
-                  ),
-                  Icons.build_outlined,
-                ),
-                (
-                  'Lifetime expenses',
-                  money(sum(expenses)),
-                  Icons.account_balance_wallet_outlined,
-                ),
-              ])
-                SizedBox(
-                  width: (constraints.maxWidth - 12) / 2,
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            stat.$3,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            stat.$2,
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          Text(stat.$1),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final kind in [
-              'vehicles',
-              'services',
-              'parts',
-              'documents',
-              'expenses',
-            ])
-              ActionChip(
-                avatar: const Icon(Icons.add, size: 18),
-                label: Text('Add ${labels[kind]}'),
-                onPressed: () => editRecord(context, store, kind),
-              ),
-            ActionChip(
-              avatar: const Icon(Icons.assessment, size: 18),
-              label: const Text('Export report'),
-              onPressed: reports,
-            ),
-            ActionChip(
-              avatar: const Icon(Icons.backup_outlined, size: 18),
-              label: const Text('Backup data'),
-              onPressed: reports,
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
-        Text('My vehicles', style: Theme.of(context).textTheme.titleLarge),
-        if (vehicles.isEmpty)
-          EmptyState(
-            'No vehicles yet',
-            'Add your first vehicle to get started.',
-            action: FilledButton(
-              onPressed: () => editRecord(context, store, 'vehicles'),
-              child: const Text('Add vehicle'),
-            ),
-          ),
-        for (final v in vehicles) vehicleCard(context, store, v),
-        const SizedBox(height: 20),
-        Text(
-          'Upcoming & overdue',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        if (due.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Text('No renewals or maintenance due in the next 60 days.'),
-          ),
-        for (final e in due.take(8)) Card(child: recordTile(context, store, e)),
-        TextButton(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute<void>(
-              builder: (_) => RecordsScreen(store: store, kind: 'reminders'),
-            ),
-          ),
-          child: const Text('View all reminders'),
-        ),
-        const SizedBox(height: 20),
-        Text(
-          'Recent service activities',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        if (store.list('services').isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Text('Your service timeline will appear here.'),
-          ),
-        for (final e in store.list('services').take(5))
-          Card(child: recordTile(context, store, e)),
-        const SizedBox(height: 20),
-        Card(
-          child: Column(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.backup_outlined),
-                title: const Text('Last successful backup'),
-                subtitle: Text(
-                  backups.isEmpty
-                      ? 'No backup yet'
-                      : '${displayDate(backups.first.date)} ${backups.first.date.substring(11, 16)}',
-                ),
-                onTap: reports,
-              ),
-              ListTile(
-                leading: const Icon(Icons.picture_as_pdf_outlined),
-                title: const Text('Last PDF export'),
-                subtitle: Text(
-                  pdfs.isEmpty
-                      ? 'No PDF exported yet'
-                      : '${displayDate(pdfs.first.date)} ${pdfs.first.date.substring(11, 16)}',
-                ),
-                onTap: reports,
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
 }
