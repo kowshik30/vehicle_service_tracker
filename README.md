@@ -14,7 +14,7 @@ An Android-only, offline personal vehicle service diary built with Flutter. Ther
 
 ## Development
 
-Use Flutter 3.47 or newer matching `pubspec.yaml` (Dart 3.13 or newer), Android SDK 37, JDK 17 and the checked-in Gradle wrapper. Android minimum SDK is 24. AGP 9 uses built-in Kotlin (`android.builtInKotlin=true`); keep the separate legacy Kotlin Android plugin disabled. Resolve dependencies with `flutter pub get`; static verification is `dart analyze`.
+Use Flutter 3.47 or newer matching `pubspec.yaml` (Dart 3.13 or newer), Android SDK 37, JDK 17 and the checked-in Gradle wrapper. Android minimum SDK is 24. AGP 9 uses built-in Kotlin (`android.builtInKotlin=true`); keep the separate legacy Kotlin Android plugin disabled. The settings plugin block declares Kotlin 2.3.20 with `apply false` alongside AGP so its shared plugin classpath uses a compiler above Flutter's required 2.2.20; AGP 9.1 otherwise defaults to 2.2.10. The app module does not apply the legacy Kotlin plugin. Resolve dependencies with `flutter pub get`; static verification is `dart analyze`.
 
 No unit tests, emulator sessions, or APK builds were run for this implementation, as requested. Native integration, visual layouts, notification delivery, generated file rendering and device acceptance remain unverified at runtime. The unused Flutter counter test was removed.
 

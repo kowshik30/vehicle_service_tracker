@@ -7,6 +7,7 @@ import 'data/store.dart';
 import 'services/notifications.dart';
 import 'services/security.dart';
 import 'ui/common.dart';
+import 'ui/app_theme.dart';
 import 'ui/records.dart';
 import 'ui/reports_screen.dart';
 import 'ui/settings.dart';
@@ -120,47 +121,13 @@ class _MyGarageState extends State<MyGarage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  ThemeData theme(Brightness brightness) {
-    final dark = brightness == Brightness.dark;
-    final colors = ColorScheme.fromSeed(
-      seedColor: const Color(0xff087eff),
-      brightness: brightness,
-      primary: dark ? const Color(0xff73acff) : const Color(0xff0765df),
-      surface: dark ? const Color(0xff111b2a) : const Color(0xfff5f7fb),
-    );
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: colors,
-      scaffoldBackgroundColor: colors.surface,
-      appBarTheme: AppBarTheme(
-        backgroundColor: colors.surface,
-        foregroundColor: dark ? Colors.white : const Color(0xff10213b),
-      ),
-      cardTheme: CardThemeData(
-        elevation: 0,
-        color: dark ? const Color(0xff1b293c) : Colors.white,
-        margin: const EdgeInsets.symmetric(vertical: 6),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: dark ? const Color(0xff1b293c) : Colors.white,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'MyGarage',
     debugShowCheckedModeBanner: false,
     navigatorKey: nav,
-    theme: theme(Brightness.light),
-    darkTheme: theme(Brightness.dark),
+    theme: GarageTheme.build(Brightness.light),
+    darkTheme: GarageTheme.build(Brightness.dark),
     themeMode: widget.store.settings['theme'] == 'Light'
         ? ThemeMode.light
         : widget.store.settings['theme'] == 'Dark'

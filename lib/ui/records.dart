@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../data/schema.dart';
 import '../data/store.dart';
 import 'common.dart';
+import 'app_theme.dart';
 import 'editor.dart';
 
 Future<void> editRecord(
@@ -221,6 +222,22 @@ Widget recordTile(BuildContext context, GarageStore store, Entry e) {
       )
       .inDays;
   final automatic = e.data['automatic'] == true;
+  final theme = Theme.of(context);
+  final dueDate = e.kind == 'reminders' ? DateTime.tryParse(e.date) : expiry;
+  final dueDays = dueDate
+      ?.difference(
+        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day),
+      )
+      .inDays;
+  final statusColor = e.data['completed'] == true
+      ? theme.extension<GarageStatus>()!.success
+      : dueDays == null
+      ? theme.colorScheme.onSurfaceVariant
+      : dueDays < 0
+      ? theme.colorScheme.error
+      : dueDays <= 30
+      ? theme.extension<GarageStatus>()!.warning
+      : theme.colorScheme.primary;
   return ListTile(
     isThreeLine: e.kind == 'insurance' || e.kind == 'parts',
     leading: Icon(
@@ -229,9 +246,7 @@ Widget recordTile(BuildContext context, GarageStore store, Entry e) {
           : e.kind == 'documents'
           ? Icons.description_outlined
           : Icons.receipt_long_outlined,
-      color: e.kind == 'reminders' && e.date.compareTo(today()) <= 0
-          ? Colors.orange
-          : null,
+      color: statusColor,
     ),
     title: Text(e.title.isEmpty ? labels[e.kind] ?? 'Record' : e.title),
     subtitle: Text(

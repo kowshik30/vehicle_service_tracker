@@ -10,6 +10,7 @@ import '../services/backup.dart';
 import '../services/notifications.dart';
 import '../services/reports.dart';
 import 'common.dart';
+import 'app_theme.dart';
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({
@@ -168,10 +169,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
           const SizedBox(height: 20),
           if (widget.notifications.monthlyDone())
-            const Card(
+            Card(
               child: ListTile(
-                leading: Icon(Icons.check_circle, color: Colors.green),
-                title: Text('Previous month export completed'),
+                leading: Icon(
+                  Icons.check_circle,
+                  color: Theme.of(context).extension<GarageStatus>()!.success,
+                ),
+                title: const Text('Previous month export completed'),
               ),
             ),
           DropdownButtonFormField<String>(
